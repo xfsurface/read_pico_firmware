@@ -92,7 +92,7 @@ esp_err_t pico_ota_inspect(const char *path, pico_ota_info_t *info) {
 #if KIIKO_BOARD_METALIO47
         set_message(info->message, sizeof(info->message), "升级包不是有效的 Metalio S31 固件");
 #else
-        set_message(info->message, sizeof(info->message), "升级包不是有效的 xfsread 固件");
+        set_message(info->message, sizeof(info->message), "升级包不是有效的 xfs.read 固件");
 #endif
         return err;
     }
@@ -106,7 +106,7 @@ esp_err_t pico_ota_inspect(const char *path, pico_ota_info_t *info) {
 #if KIIKO_BOARD_METALIO47
         set_message(info->message, sizeof(info->message), "升级包不属于当前 Metalio S31 固件");
 #else
-        set_message(info->message, sizeof(info->message), "升级包不属于当前 xfsread 固件");
+        set_message(info->message, sizeof(info->message), "升级包不属于当前 xfs.read 固件");
 #endif
         return ESP_ERR_INVALID_RESPONSE;
     }

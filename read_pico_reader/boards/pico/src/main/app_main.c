@@ -95,7 +95,7 @@ static void draw_startup_frame(uint8_t *framebuffer) {
     ui_clear_page(framebuffer);
     const int cx = epd_rotated_display_width() / 2;
     const int cy = epd_rotated_display_height() / 2;
-    static const char *const wordmark[] = {"X", "f", "s", "r", "e", "a", "d"};
+    static const char *const wordmark[] = {"x", "f", "s", ".", "r", "e", "a", "d"};
     static const char *const caption[] = {"准", "备", "资", "源"};
     static const char *const caption_en[]={"P","r","e","p","a","r","i","n","g"," ","r","e","s","o","u","r","c","e","s"};
     const struct {
@@ -103,7 +103,7 @@ static void draw_startup_frame(uint8_t *framebuffer) {
         const char *const *letters;
         int count, px, tracking, gray, center_y;
     } lines[] = {
-        {"Xfsread", wordmark, 7, 72, 2, 0, cy - 50},
+        {"xfs.read", wordmark, 8, 72, 2, 0, cy - 50},
         {app_setup_english()?"Preparing resources":"准备资源", app_setup_english()?caption_en:caption, app_setup_english()?19:4, 24, app_setup_english()?1:8, 7, cy + 20},
     };
     // 以实际字宽居中，疏朗品牌字距与浅灰提示形成层次，不引入新的字体或位图。

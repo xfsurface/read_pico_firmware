@@ -150,7 +150,7 @@ static app_redraw_t finish(app_ctx_t *ctx,bool skip){
 static void draw(app_ctx_t *ctx,uint8_t *fb){
     (void)ctx;
     ui_text_set_system_scale(false);ui_clear_page(fb);
-    ui_text(fb,36,28,28,"xfsread",EPD_DRAW_ALIGN_LEFT,false);
+    ui_text(fb,36,28,28,"xfs.read",EPD_DRAW_ALIGN_LEFT,false);
     char text[96];snprintf(text,sizeof(text),"%02u / 03",s_step+1);
     ui_text(fb,648,36,18,text,EPD_DRAW_ALIGN_RIGHT,false);
     for(unsigned i=0;i<3;++i)ui_fill_round_rect(fb,(EpdRect){36+(int)i*210,102,192,4},2,i<=s_step?0x30:0xd8);
@@ -158,7 +158,7 @@ static void draw(app_ctx_t *ctx,uint8_t *fb){
     if(s_step<2){
         ui_draw_icon(fb,342,228,44,s_step?UI_ICON_WIFI:UI_ICON_BOOK_OPEN,0x30);
         ui_text_box(fb,(EpdRect){52,306,580,88},52,s_step?label("连接 Wi-Fi","Connect to Wi-Fi"):label("你好。","Hello."),EPD_DRAW_ALIGN_CENTER,false);
-        ui_text_box(fb,(EpdRect){52,408,580,70},27,s_step?label("连接网络，传入书籍和完整字体","Connect for books and complete fonts"):label("欢迎使用 xfsread","Welcome to xfsread"),EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_box(fb,(EpdRect){52,408,580,70},27,s_step?label("连接网络，传入书籍和完整字体","Connect for books and complete fonts"):label("欢迎使用 xfs.read","Welcome to xfs.read"),EPD_DRAW_ALIGN_CENTER,false);
     }
     if(s_step==0){
         for(int i=0;i<2;++i){EpdRect r=language_rect(i);bool selected=app_setup_english()==(i==1);

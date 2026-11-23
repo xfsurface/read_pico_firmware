@@ -65,7 +65,7 @@
 /// Settings-backup filename prefix and default device name; must match what this board's
 /// previous firmware wrote or existing backups stop being recognised.
 #define KIIKO_BOARD_BACKUP_PREFIX "Pico-settings"
-#define KIIKO_BOARD_PRODUCT_NAME "xfsread"
+#define KIIKO_BOARD_PRODUCT_NAME "xfs.read"
 
 /* ---- 显示策略 / Display policy ---- */
 /// 面板修复用盲刷多轮（Pico 独有）；Metalio 用 epd_clear_checked 一次白底基线。

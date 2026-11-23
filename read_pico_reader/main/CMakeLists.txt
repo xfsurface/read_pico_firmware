@@ -6,7 +6,6 @@ set(main_requires
     read_pico
     metalio_hw
     read_pico_transfer
-    kiiko_device_sync
     read_pico_search
     espressif__qrcode
     espressif__esp_jpeg
@@ -218,7 +217,6 @@ set(main_requires
     kiiko_board
     read_pico
     read_pico_transfer
-    kiiko_device_sync
     read_pico_search
     espressif__qrcode
     espressif__esp_jpeg
