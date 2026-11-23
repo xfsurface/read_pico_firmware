@@ -357,6 +357,9 @@ int ui_sample_line_count(void);
 /// Boot / lock image: full-screen 4bpp bitmap; size must match the framebuffer.
 void ui_draw_full_image(uint8_t* framebuffer, const uint8_t* image);
 
+/// 绘制系统默认头像（人形图标），居中在指定圆角区域内。/ Draw default avatar icon centered in the rounded area.
+void ui_draw_default_avatar(uint8_t *framebuffer, EpdRect area, int radius);
+
 void ui_draw_no_font_page(
     uint8_t* framebuffer, bool card_present, bool format_confirm
 );

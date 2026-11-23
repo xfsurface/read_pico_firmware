@@ -1936,10 +1936,7 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
 #if KIIKO_BOARD_METALIO47
         if (app_settings_main_fast_refresh() && avatar_ok) ui_image_bw_rect(fb,(EpdRect){57,avatar_y,82,82});
 #endif
-        if (!avatar_ok) {
-            ui_fill_round_rect(fb,(EpdRect){57,avatar_y,82,82},20,0x30);
-            ui_text_fixed_vc(fb,98,avatar_y+41,49,"K",EPD_DRAW_ALIGN_CENTER,true);
-        }
+        if (!avatar_ok) ui_draw_default_avatar(fb,(EpdRect){57,avatar_y,82,82},20);
         char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
         int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
         while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32),name)>width) {

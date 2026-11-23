@@ -154,6 +154,45 @@ void ui_draw_icon(
     }
 }
 
+#include "default_avatar_data.inc"
+
+void ui_draw_default_avatar(uint8_t *framebuffer, EpdRect area, int radius) {
+    if (!framebuffer || area.width < 1 || area.height < 1) return;
+    ui_fill_round_rect(framebuffer, area, radius, 0x30);
+    const int icon_size = (area.width * 38 + 30) / 60;
+    if (icon_size < 1) return;
+    const int cx = area.x + area.width / 2;
+    const int cy = area.y + area.height / 2;
+    const int left = cx - icon_size / 2;
+    const int top = cy - icon_size / 2;
+    const int32_t step = ((int32_t)UI_ICON_MASK_SIZE << 16) / icon_size;
+    const int32_t half = step / 2 - (1 << 15);
+    const uint8_t *mask = s_default_avatar_mask;
+    for (int y = 0; y < icon_size; ++y) {
+        const int32_t sy = (int32_t)y * step + half;
+        const int y0 = sy >> 16;
+        const int fy = sy & 0xffff;
+        for (int x = 0; x < icon_size; ++x) {
+            const int32_t sx = (int32_t)x * step + half;
+            const int x0 = sx >> 16;
+            const int fx = sx & 0xffff;
+            const int a00 = icon_nibble(mask, x0, y0);
+            const int a10 = icon_nibble(mask, x0 + 1, y0);
+            const int a01 = icon_nibble(mask, x0, y0 + 1);
+            const int a11 = icon_nibble(mask, x0 + 1, y0 + 1);
+            const int upper = (a00 * (0x10000 - fx) + a10 * fx) >> 16;
+            const int lower = (a01 * (0x10000 - fx) + a11 * fx) >> 16;
+            const int cover = (upper * (0x10000 - fy) + lower * fy) >> 16;
+            if (cover <= 0) continue;
+            const int px = left + x;
+            const int py = top + y;
+            const int background = ui_read_pixel(framebuffer, px, py) << 4;
+            const int blended = (background * (15 - cover) + 0xff * cover + 7) / 15;
+            epd_draw_pixel(px, py, ui_contrast_gray((uint8_t)blended), framebuffer);
+        }
+    }
+}
+
 EpdRect ui_pager_area_at(int top) { return (EpdRect){36,top,612,50}; }
 EpdRect ui_pager_rect_at(int action,int top) {
     static const int left[]={36,116,480,576},width[]={72,88,88,72};

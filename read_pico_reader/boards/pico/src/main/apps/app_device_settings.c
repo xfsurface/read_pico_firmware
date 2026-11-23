@@ -1691,11 +1691,7 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
         const EpdRect avatar={SETTINGS_AVATAR_X,avatar_y,SETTINGS_AVATAR_SIDE,SETTINGS_AVATAR_SIDE};
         bool avatar_ok=s_avatar_ready;
         if (avatar_ok) ui_wallpaper_draw_avatar(fb,s_avatar_pixels,avatar,15);
-        if (!avatar_ok) {
-            ui_fill_round_rect(fb,avatar,15,0x30);
-            ui_text_fixed_vc(fb,SETTINGS_AVATAR_X+SETTINGS_AVATAR_SIDE/2,avatar_y+SETTINGS_AVATAR_SIDE/2,36,"K",
-                             EPD_DRAW_ALIGN_CENTER,true);
-        }
+        else ui_draw_default_avatar(fb,avatar,15);
         char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
         int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
         while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32),name)>width) {
