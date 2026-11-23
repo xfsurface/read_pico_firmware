@@ -2200,12 +2200,12 @@ static void draw_import(uint8_t* fb) {
     ui_text_vc(fb, 342, 107, 34, "导入图书", EPD_DRAW_ALIGN_CENTER, false);
     ui_text(fb, 36, 166, 20, "选择导入方式", EPD_DRAW_ALIGN_LEFT, false);
     ui_hairline(fb, 207, 36, 612, UI_GRAY_LIGHT);
-    static const char *titles[] = {"选择 books 书籍", "浏览 TF 卡", "WiFi 传书", "热点传书", "USB 读卡", "阅星瞳APP导入"};
+    static const char *titles[] = {"选择 books 书籍", "浏览 TF 卡", "WiFi 传书", "热点传书", "USB 读卡"};
     static const char *details[] = {
         "选择部分已有书籍加入书架", "查看目录，打开或管理已有图书", "手机与墨水屏连接同一网络",
-        "连接 xfsread 热点后上传图书", "连接电脑，把图书放入 books 文件夹", "扫码绑定，下载书籍、字体与壁纸"
+        "连接 xfsread 热点后上传图书", "连接电脑，把图书放入 books 文件夹"
     };
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 5; ++i) {
         EpdRect r = import_rect(i);
         ui_fill_round_rect(fb, r, 22, UI_GRAY_WHITE);
         ui_draw_control_frame(fb, r, 22, 0xb0);
@@ -7939,14 +7939,11 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         int tab = ui_nav_hit(x, y);
         if (tab == 1) { s_view = SHELF; return APP_REDRAW_PAGE; }
         if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
-        for (int i = 0; i < 6; ++i) if (ui_rect_hit(import_rect(i), x, y)) {
+        for (int i = 0; i < 5; ++i) if (ui_rect_hit(import_rect(i), x, y)) {
             if(i==0)return library_open_candidates(ctx);
             if (i == 1) {
                 extern const app_desc_t app_files;
                 ctx->request_app = &app_files;
-            } else if (i == 5) {
-                extern const app_desc_t app_cloud_sync;
-                ctx->request_app = &app_cloud_sync;
             } else {
                 extern const app_desc_t app_transfer;
                 if (i == 2) app_transfer_request_wifi_upload();
@@ -8403,7 +8400,7 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
     if (s_view == IMPORT) {
         *rect = (EpdRect){36, 79, 58, 58};
         if (ui_rect_hit(*rect, x, y)) return 700;
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 5; ++i) {
             *rect = import_rect(i);
             if (ui_rect_hit(*rect, x, y)) return 701 + i;
         }
