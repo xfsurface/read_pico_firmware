@@ -67,6 +67,55 @@ esp_err_t read_pico_sd_invalidate_io(void);
 /// Explicit recovery after consumers close; also handles failed initial mounts and paused wake IO.
 /// ESP_OK queues an asynchronous close/remount, NOT_FINISHED leaves the current lifecycle owner intact.
 esp_err_t read_pico_sd_start_manual_recovery(void);
+#else
+#define READ_PICO_SD_SPACE_CACHE_MAGIC 0x52505343U
+#define READ_PICO_SD_SPACE_CACHE_VERSION 1U
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t clean;
+    uint8_t fs_type;
+    uint16_t sector_size;
+    uint16_t csize;
+    uint32_t reserved;
+    uint64_t card_sig;
+    uint64_t fs_sig;
+    uint64_t capacity_bytes;
+    uint64_t volbase;
+    uint64_t fatbase;
+    uint64_t dirbase;
+    uint64_t database;
+    uint64_t n_fatent;
+    uint64_t fsize;
+    uint64_t extra_fat_sector;
+    uint64_t free_clst;
+} read_pico_sd_space_cache_t;
+
+typedef struct {
+    bool (*load)(read_pico_sd_space_cache_t *out);
+    bool (*save)(const read_pico_sd_space_cache_t *cache);
+    void (*erase)(void);
+} read_pico_sd_space_store_t;
+
+/// 绑定上层 NVS 检查点读写回调及本次开机恢复允许状态（须在 read_pico_init 前调用）。
+/// Bind upper-layer checkpoint persistence hooks and boot restore policy (call before read_pico_init).
+void read_pico_sd_bind_space_store(const read_pico_sd_space_store_t *store, bool allow_restore);
+/// 正常深睡/关机/重启前封存 SD 容量与只读扇区指纹，零写卡；不可封存时清理旧检查点。
+/// Seal a zero-SD-write sector fingerprint & allocation checkpoint before sleep, power-off, or restart.
+bool read_pico_sd_save_space_checkpoint(void);
+/// 作废已保存的干净空间检查点并清除本机恢复标识。
+/// Invalidate any persisted clean space checkpoint and clear clean-resume tracking.
+void read_pico_sd_invalidate_space_cache(void);
+/// 查询当前挂载是否从干净休眠检查点恢复且未受重挂/USB/格式化/外部扇区修改影响；非空时返回卡签名。
+/// Query whether the active mount resumed cleanly without external edits, USB, remount, or format.
+bool read_pico_sd_clean_resumed(uint64_t *out_card_sig);
+/// 返回当前有效挂载卡的只读硬件签名；未就绪时返回 0。
+/// Return the active mounted card signature, or 0 when unmounted/invalidated.
+uint64_t read_pico_sd_card_sig(void);
+/// 返回自启动以来的挂载世代号，每次成功挂载、恢复或格式化后严格递增。
+/// Return the mount generation counter, incremented after each successful mount, recovery, or format.
+uint32_t read_pico_sd_mount_seq(void);
 #endif
 /// 显式重挂前须关闭字体、阅读及上传句柄；Pico自动恢复由主循环另行排队。
 /// Close font, reader and upload handles before explicit remount; the loop separately queues Pico automatic recovery.

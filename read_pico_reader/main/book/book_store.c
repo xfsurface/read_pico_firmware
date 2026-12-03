@@ -172,16 +172,31 @@ size_t book_store_file_limit(const book_store_root_t* root) {
     return root->is_flash ? BOOK_STORE_FLASH_FILE_MAX : SIZE_MAX;
 }
 
-uint64_t book_store_free_bytes(const book_store_root_t* root) {
-    if (root == NULL) return 0;
-    if (!root->is_flash && !sd_ready()) return 0;
+static uint64_t vfs_free_bytes(const char* mount_point) {
     uint64_t total = 0, free_bytes = 0;
-    esp_err_t err = esp_vfs_fat_info(root->is_flash ? "/flash" : "/sdcard", &total, &free_bytes);
+    esp_err_t err = esp_vfs_fat_info(mount_point, &total, &free_bytes);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "FAT capacity: %s", esp_err_to_name(err));
         return 0;
     }
     return free_bytes;
+}
+
+uint64_t book_store_free_bytes(const book_store_root_t* root) {
+    if (root == NULL) return 0;
+    if (!root->is_flash && !sd_ready()) return 0;
+    return vfs_free_bytes(root->is_flash ? "/flash" : "/sdcard");
+}
+
+uint64_t book_store_cached_free_bytes(const book_store_root_t* root) {
+    if (root == NULL) return 0;
+    if (root->is_flash) return vfs_free_bytes("/flash");
+    read_pico_sd_info_t info = {0};
+    if (read_pico_sd_get_info(&info) != ESP_OK || !info.mounted ||
+        !info.space_valid || info.space_error != ESP_OK) {
+        return 0;
+    }
+    return info.free_bytes;
 }
 
 bool book_store_flash_ready(void) {

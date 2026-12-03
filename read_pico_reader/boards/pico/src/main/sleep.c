@@ -575,6 +575,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     if (pico_online_busy() || !(book_cover_jobs_quiesce(2000) && ui_avatar_quiesce(2000)) || !read_pico_transfer_pause_for_sleep()) return ESP_ERR_INVALID_STATE;
     (void)ble_pt_stop(2000);
     (void)app_sync_time_to_pmu();
+    (void)read_pico_sd_save_space_checkpoint();
     // 必须先断面板轨，再拉低 MODE，避免常开逻辑仍耗电。/ Drop panel rails before parking MODE on the always-on supply.
     pmu_selftest_prepare_powerdown();
     periph_suspend(true);
@@ -594,6 +595,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     }
     // 失败不复位重试；恢复外设，交还锁屏/密码层，阅读恢复检查点仍由原入口处理。
     // Do not reset/retry on failure; restore peripherals to the lock/PIN caller, which retains checkpoint ownership.
+    read_pico_sd_invalidate_space_cache();
     periph_resume();
     read_pico_transfer_resume_after_sleep();
     return err;
@@ -619,6 +621,7 @@ esp_err_t app_sync_time_to_pmu(void) {
 
 void app_restart_host(void) {
     (void)app_sync_time_to_pmu();
+    (void)read_pico_sd_save_space_checkpoint();
     pmu_selftest_prepare_powerdown();
     esp_err_t err = read_pico_pmu_action(PMU_ACTION_HOST_NORMAL_RESTART, 250, 0x5052);
     ESP_LOGI(TAG, "normal restart: %s", esp_err_to_name(err));

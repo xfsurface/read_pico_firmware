@@ -32,6 +32,14 @@ typedef enum {APP_AI_REFRESH,APP_AI_BOOKMARK,APP_AI_FRONTLIGHT,APP_AI_HOME,APP_A
 app_ai_action_t app_settings_ai_short(void);
 esp_err_t app_settings_set_ai_short(app_ai_action_t action);
 #else
+/// 读写与作废 Pico TF 卡空间检查点原始数据。/ Load, save, or erase raw Pico SD space checkpoint data.
+bool app_settings_load_sd_space(void *out, size_t size);
+bool app_settings_save_sd_space(const void *data, size_t size);
+void app_settings_erase_sd_space(void);
+/// 读写与作废文件管理已统计书籍总数。/ Load, save, or erase File Manager's cached book count.
+bool app_settings_load_files_book_count(uint64_t *card_sig, uint32_t *dir_hash, int *count, bool *incomplete);
+bool app_settings_save_files_book_count(uint64_t card_sig, uint32_t dir_hash, int count, bool incomplete);
+void app_settings_erase_files_book_count(void);
 #endif
 void app_settings_set_sleep_mode(app_sleep_mode_t mode);
 const char* app_sleep_mode_name(app_sleep_mode_t mode);

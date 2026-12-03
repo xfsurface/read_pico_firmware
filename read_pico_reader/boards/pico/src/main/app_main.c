@@ -58,6 +58,14 @@ extern const app_desc_t app_onboarding;
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
 
+static bool sd_space_store_load(read_pico_sd_space_cache_t *out) {
+    return app_settings_load_sd_space(out, sizeof(*out));
+}
+
+static bool sd_space_store_save(const read_pico_sd_space_cache_t *cache) {
+    return app_settings_save_sd_space(cache, sizeof(*cache));
+}
+
 // 软复位保留有效的 S3 RTC；断电才用 PMU 的实时秒和毫秒恢复。
 // Retain a valid S3 RTC across soft reset; restore fresh PMU seconds and milliseconds after power loss.
 static void restore_time_from_pmu(void) {
@@ -152,8 +160,14 @@ void app_main(void) {
     // 在大缓冲和字体之前读取小型锁屏设置；读取失败不阻塞，之后的检查仍可重试。
     // Read the tiny lock setting before large buffers/fonts; keep failures nonblocking and let subsequent checks retry.
     (void)lock_pin_enabled();
-    pico_boot_init(reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
-                   reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT);
+    const bool abnormal_reset = reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
+        reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT;
+    pico_boot_init(abnormal_reset);
+    read_pico_sd_bind_space_store(&(read_pico_sd_space_store_t){
+        .load = sd_space_store_load,
+        .save = sd_space_store_save,
+        .erase = app_settings_erase_sd_space,
+    }, !abnormal_reset);
 
     read_pico_handle_t hw;
     if (read_pico_init(&hw) != ESP_OK) return;

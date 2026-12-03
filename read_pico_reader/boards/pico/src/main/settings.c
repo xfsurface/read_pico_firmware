@@ -108,6 +108,8 @@
 #define NVS_KEY_FONTS_DIR "fonts_dir"
 #define NVS_KEY_BOOK_FONTS "bk_fonts"
 #define NVS_KEY_BOOK_VERTICAL "bk_vert"
+#define NVS_KEY_SD_SPACE "sd_space"
+#define NVS_KEY_FILES_BKCNT "files_bkcnt"
 #define FONT_PATH_MAX 160
 #define MEDIA_DIR_MAX 96
 
@@ -1744,4 +1746,108 @@ esp_err_t app_settings_sync_import(const uint8_t *data, size_t length) {
     if (fclose(file) != 0 && error == ESP_OK) error = ESP_FAIL;
     if (error != ESP_OK) ESP_LOGW(TAG, "configuration restore: %s", esp_err_to_name(error));
     return error;
+}
+
+#define FILES_BOOK_CACHE_MAGIC 0x52504243U
+#define FILES_BOOK_CACHE_VERSION 1U
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t incomplete;
+    uint8_t reserved;
+    uint64_t card_sig;
+    uint32_t dir_hash;
+    int32_t count;
+} files_book_cache_t;
+
+bool app_settings_load_sd_space(void *out, size_t size) {
+    if (!out || !size) return false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = size;
+    esp_err_t err = nvs_get_blob(h, NVS_KEY_SD_SPACE, out, &len);
+    nvs_close(h);
+    return err == ESP_OK && len == size;
+}
+
+bool app_settings_save_sd_space(const void *data, size_t size) {
+    if (!data || !size) return false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    uint8_t prev[256];
+    if (size <= sizeof(prev)) {
+        size_t len = sizeof(prev);
+        if (nvs_get_blob(h, NVS_KEY_SD_SPACE, prev, &len) == ESP_OK &&
+            len == size && memcmp(prev, data, size) == 0) {
+            nvs_close(h);
+            return true;
+        }
+    }
+    esp_err_t err = nvs_set_blob(h, NVS_KEY_SD_SPACE, data, size);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+void app_settings_erase_sd_space(void) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t err = nvs_erase_key(h, NVS_KEY_SD_SPACE);
+    if (err == ESP_OK) (void)nvs_commit(h);
+    nvs_close(h);
+}
+
+bool app_settings_load_files_book_count(uint64_t *card_sig, uint32_t *dir_hash, int *count, bool *incomplete) {
+    if (!card_sig || !dir_hash || !count || !incomplete) return false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    files_book_cache_t cache = {0};
+    size_t len = sizeof(cache);
+    esp_err_t err = nvs_get_blob(h, NVS_KEY_FILES_BKCNT, &cache, &len);
+    nvs_close(h);
+    if (err != ESP_OK || len != sizeof(cache) ||
+        cache.magic != FILES_BOOK_CACHE_MAGIC ||
+        cache.version != FILES_BOOK_CACHE_VERSION ||
+        !cache.card_sig || cache.count < 0) {
+        return false;
+    }
+    *card_sig = cache.card_sig;
+    *dir_hash = cache.dir_hash;
+    *count = (int)cache.count;
+    *incomplete = cache.incomplete != 0;
+    return true;
+}
+
+bool app_settings_save_files_book_count(uint64_t card_sig, uint32_t dir_hash, int count, bool incomplete) {
+    if (!card_sig || count < 0) return false;
+    const files_book_cache_t cache = {
+        .magic = FILES_BOOK_CACHE_MAGIC,
+        .version = FILES_BOOK_CACHE_VERSION,
+        .incomplete = incomplete ? 1 : 0,
+        .card_sig = card_sig,
+        .dir_hash = dir_hash,
+        .count = (int32_t)count,
+    };
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    files_book_cache_t prev = {0};
+    size_t len = sizeof(prev);
+    if (nvs_get_blob(h, NVS_KEY_FILES_BKCNT, &prev, &len) == ESP_OK &&
+        len == sizeof(prev) && memcmp(&prev, &cache, sizeof(cache)) == 0) {
+        nvs_close(h);
+        return true;
+    }
+    esp_err_t err = nvs_set_blob(h, NVS_KEY_FILES_BKCNT, &cache, sizeof(cache));
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+void app_settings_erase_files_book_count(void) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t err = nvs_erase_key(h, NVS_KEY_FILES_BKCNT);
+    if (err == ESP_OK) (void)nvs_commit(h);
+    nvs_close(h);
 }

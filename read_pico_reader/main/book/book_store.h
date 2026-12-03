@@ -38,6 +38,9 @@ esp_err_t book_store_upload_root(book_store_root_t* out);
 size_t book_store_file_limit(const book_store_root_t* root);
 /// 查询实时剩余容量，错误返回 0。/ Query current free capacity, returning zero on error.
 uint64_t book_store_free_bytes(const book_store_root_t* root);
+/// 查询已缓存的剩余容量；SD 尚未完成统计时不阻塞扫描 FAT，直接返回 0。
+/// Query cached free capacity without blocking on a full-FAT scan; returns 0 if SD space is not cached yet.
+uint64_t book_store_cached_free_bytes(const book_store_root_t* root);
 /// 仅查询内置分区是否已挂载，不触发挂载。/ Inspect flash mount state without mounting.
 bool book_store_flash_ready(void);
 /// 挂载用于书籍和阅读历史的内置文件系统。/ Mount internal storage for books and reading history.
