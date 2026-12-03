@@ -187,12 +187,12 @@ uint32_t book_chapter_byte_offset(size_t i) {
     return s_epub ? book_epub_chapter_byte_offset(s_epub, i) : i < s_book.count ? s_book.entries[i].offset : 0;
 }
 book_kind_t book_kind(void) { return s_epub ? BOOK_KIND_EPUB : BOOK_KIND_TXT; }
-#if KIIKO_BOARD_METALIO47
 int book_chapter_prefetch_step(size_t chapter) {
     return s_epub?book_epub_prefetch_step(s_epub,chapter):-1;
 }
-#else
-#endif
+void book_chapter_prefetch_clear(void) {
+    if (s_epub) book_epub_prefetch_clear(s_epub);
+}
 esp_err_t book_chapter_image(size_t chapter, const char *src, uint8_t **data, size_t *size, bool *png) {
     if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
     size_t budget = 4u * 1024u * 1024u;

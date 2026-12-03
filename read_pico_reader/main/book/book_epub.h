@@ -83,9 +83,13 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
 
 esp_err_t book_epub_suspend_io(book_epub_t *book);
 esp_err_t book_epub_resume_io(book_epub_t *book);
-int book_epub_prefetch_step(book_epub_t *book,size_t chapter);
 #else
 #endif
+
+/// 按小步长预加载指定章节在 ZIP 中的原始流。/ Prefetch one step of a chapter's raw ZIP stream.
+int book_epub_prefetch_step(book_epub_t *book, size_t chapter);
+/// 释放已缓存的章节 ZIP 预加载缓冲。/ Release any buffered ZIP chapter prefetch data.
+void book_epub_prefetch_clear(book_epub_t *book);
 
 /// 只读与文件身份匹配的已有索引；未知/过期/损坏返回0，不打开或解析书籍。
 /// Read an identity-matching existing index only; unknown/stale/corrupt returns zero without parsing a book.

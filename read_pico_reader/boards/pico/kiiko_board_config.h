@@ -103,11 +103,11 @@
 #define KIIKO_BOARD_TTF_CACHE_LIMIT_KB 320
 #define KIIKO_BOARD_TTF_CACHE_MID_KB 320
 #define KIIKO_BOARD_TTF_CACHE_PRESSURE_KB 320
-#define KIIKO_BOARD_PAGE_CACHE_SLOTS 2
+#define KIIKO_BOARD_PAGE_CACHE_SLOTS 4
 #define KIIKO_BOARD_PAGE_CACHE_MAX_KB 512
-/// 关闭 ZIP 预取：pico 的 PSRAM 余量留给字体与渲染。
-/// ZIP prefetch stays off here; the Pico's PSRAM headroom belongs to fonts and rendering.
-#define KIIKO_BOARD_ZIP_PREFETCH_KB 0
+/// 章界开启有界 ZIP 预取（256 KiB），受共用 PSRAM 余量门禁约束。
+/// Bounded ZIP prefetch at chapter boundaries (256 KiB), gated by the shared PSRAM reserve.
+#define KIIKO_BOARD_ZIP_PREFETCH_KB 256
 
 /* ---- 书库 NVS 命名空间 / Shelf NVS namespaces ---- */
 /// 与各板已发布固件的取值保持一致，改名等于清空用户的书架、收藏与书签。

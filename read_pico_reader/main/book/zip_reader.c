@@ -15,16 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if KIIKO_BOARD_METALIO47
 #include <sys/stat.h>
-#else
-#endif
 #include "esp_heap_caps.h"
 #include "miniz.h"
-#if KIIKO_BOARD_METALIO47
 #include "metalio_memory.h"
-#else
-#endif
 
 #define PSRAM (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define NAME_MAX_BYTES 1024U
@@ -51,15 +45,12 @@ struct zip_reader {
     uint16_t slot_mask;
     uint32_t size, directory;
     uint16_t count;
-#if KIIKO_BOARD_METALIO47
     uint8_t *prefetch;
     size_t prefetch_size,prefetch_read;
     uint32_t prefetch_offset;
     int prefetch_index;
     bool prefetch_ready;
     struct stat prefetch_stat;
-#else
-#endif
 };
 
 static uint32_t name_hash(const char* name) {
@@ -72,12 +63,12 @@ static uint32_t name_hash(const char* name) {
 static uint16_t u16(const uint8_t* p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
 static uint32_t u32(const uint8_t* p) { return (uint32_t)u16(p) | ((uint32_t)u16(p + 2) << 16); }
 static bool read_at(zip_reader_t* z, uint32_t pos, void* dst, size_t size) {
-#if KIIKO_BOARD_METALIO47
     if(z->prefetch_ready && pos>=z->prefetch_offset &&
        (size_t)(pos-z->prefetch_offset)<=z->prefetch_size &&
        size<=z->prefetch_size-(size_t)(pos-z->prefetch_offset)) {
         memcpy(dst,z->prefetch+pos-z->prefetch_offset,size);return true;
     }
+#if KIIKO_BOARD_METALIO47
     return z->file && pos <= z->size && size <= z->size - pos &&
 #else
     return pos <= z->size && size <= z->size - pos &&
@@ -144,17 +135,14 @@ static bool trailing_padding(const uint8_t* data, size_t len) {
 }
 void zip_close(zip_reader_t* z) {
     if (!z) return;
-#if KIIKO_BOARD_METALIO47
     zip_prefetch_clear(z);
-#else
-#endif
     if (z->file) fclose(z->file);
     if (z->entries) for (unsigned i = 0; i < z->count; ++i) free(z->entries[i].name);
     free(z->entries);
     free(z->slots);
     free(z);
-#if KIIKO_BOARD_METALIO47
 }
+#if KIIKO_BOARD_METALIO47
 
 esp_err_t zip_suspend_io(zip_reader_t *z) {
     if (!z || z->io_suspended) return ESP_OK;
@@ -178,9 +166,9 @@ esp_err_t zip_resume_io(zip_reader_t *z, const char *path) {
     z->file = file;
     z->io_suspended = false;
     return ESP_OK;
+}
 #else
 #endif
-}
 
 esp_err_t zip_open(const char* path, zip_reader_t** out) {
     if (!out) return ESP_ERR_INVALID_ARG;
@@ -319,16 +307,16 @@ static esp_err_t entry_data_offset(zip_reader_t *z, const zip_entry_t *entry, ui
     return ESP_OK;
 }
 
+static void prefetch_validate(zip_reader_t *z) {
+    if(!z||!z->prefetch_ready)return;
+    struct stat now;
+    if(!z->file||fstat(fileno(z->file),&now)||now.st_size!=z->prefetch_stat.st_size||
+       now.st_mtime!=z->prefetch_stat.st_mtime)zip_prefetch_clear(z);
+}
+
 static esp_err_t extract_impl(zip_reader_t* z, int index, void* dst, size_t cap, bool prefix) {
     if (!z || index < 0 || index >= z->count) return ESP_ERR_INVALID_ARG;
-#if KIIKO_BOARD_METALIO47
-    if(z->prefetch_ready) {
-        struct stat now;
-        if(!z->file||fstat(fileno(z->file),&now)||now.st_size!=z->prefetch_stat.st_size||
-           now.st_mtime!=z->prefetch_stat.st_mtime)zip_prefetch_clear(z);
-    }
-#else
-#endif
+    prefetch_validate(z);
     const zip_entry_t* entry = &z->entries[index];
     if ((!prefix && (entry->unpacked > ZIP_OUTPUT_MAX || entry->packed > ZIP_INPUT_MAX)) ||
         (!prefix && cap < entry->unpacked) || (prefix && (!cap || cap > 65536)) || (!dst && entry->unpacked)) return ESP_ERR_INVALID_SIZE;
@@ -347,12 +335,15 @@ static esp_err_t extract_impl(zip_reader_t* z, int index, void* dst, size_t cap,
         uint8_t* input = heap_caps_malloc(input_cap, PSRAM);
         tinfl_decompressor* state = heap_caps_malloc(sizeof(*state), PSRAM);
         if (!input || !state) { free(input); free(state); return ESP_ERR_NO_MEM; }
+        const uint8_t *packed = (z->prefetch_ready && z->prefetch_index == index &&
+            data_pos >= z->prefetch_offset &&
+            (size_t)(data_pos - z->prefetch_offset) <= z->prefetch_size &&
+            entry->packed <= z->prefetch_size - (size_t)(data_pos - z->prefetch_offset))
+            ? z->prefetch + (data_pos - z->prefetch_offset) : NULL;
 #if KIIKO_BOARD_METALIO47
-        const uint8_t *packed=z->prefetch_ready&&z->prefetch_index==index?
-            z->prefetch+data_pos-z->prefetch_offset:NULL;
-        bool ok = packed || fseek(z->file, (long)data_pos, SEEK_SET) == 0;
+        bool ok = packed || (z->file && fseek(z->file, (long)data_pos, SEEK_SET) == 0);
 #else
-        bool ok = fseek(z->file, (long)data_pos, SEEK_SET) == 0;
+        bool ok = packed || fseek(z->file, (long)data_pos, SEEK_SET) == 0;
 #endif
         if (ok) {
             tinfl_init(state);
@@ -360,12 +351,8 @@ static esp_err_t extract_impl(zip_reader_t* z, int index, void* dst, size_t cap,
             while (ok) {
                 if (consumed == buffered && remaining) {
                     buffered = remaining < input_cap ? remaining : input_cap;
-#if KIIKO_BOARD_METALIO47
                     if(packed)memcpy(input,packed+entry->packed-remaining,buffered);
                     else if (fread(input, 1, buffered, z->file) != buffered) { ok = false; break; }
-#else
-                    if (fread(input, 1, buffered, z->file) != buffered) { ok = false; break; }
-#endif
                     remaining -= buffered;
                     consumed = 0;
                 }
@@ -416,6 +403,7 @@ esp_err_t zip_stream_open(zip_reader_t *z, int index, zip_stream_t **out) {
     if (!out) return ESP_ERR_INVALID_ARG;
     *out = NULL;
     if (!z || index < 0 || index >= z->count) return ESP_ERR_INVALID_ARG;
+    prefetch_validate(z);
     const zip_entry_t *entry = &z->entries[index];
     if (entry->packed > ZIP_INPUT_MAX || entry->unpacked > ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
     uint32_t data;
@@ -496,15 +484,13 @@ esp_err_t zip_stream_read(zip_stream_t *s, void *dst, size_t cap, size_t *receiv
     return ESP_OK;
 }
 
-#if KIIKO_BOARD_METALIO47
-
 void zip_prefetch_clear(zip_reader_t *z) {
     if(!z)return;
     free(z->prefetch);z->prefetch=NULL;z->prefetch_size=z->prefetch_read=0;
     z->prefetch_index=-1;z->prefetch_ready=false;
 }
 int zip_prefetch_step(zip_reader_t *z,int index) {
-    if(!z||!z->file||index<0||index>=z->count)return -1;
+    if(!z||!z->file||index<0||index>=z->count||!KIIKO_BOARD_ZIP_PREFETCH_KB)return -1;
     if(z->prefetch&&z->prefetch_index==index&&z->prefetch_ready)return 1;
     if(!z->prefetch||z->prefetch_index!=index) {
         zip_prefetch_clear(z);
@@ -533,5 +519,3 @@ int zip_prefetch_step(zip_reader_t *z,int index) {
     }
     return 0;
 }
-#else
-#endif

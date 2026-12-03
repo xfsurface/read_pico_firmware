@@ -35,9 +35,13 @@
 
 static const char* TAG = "sd_card";
 static sdmmc_card_t* card;
+#if defined(FS_FAT16) && defined(FS_FAT32)
+static FATFS* mounted_fs;
+static const sdmmc_card_t* mounted_fs_card;
+#endif
 static int probe_state;
 static bool filesystem_unreadable;
-static bool space_busy;
+static bool space_busy, space_cancel;
 static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool media_invalidated;
 static read_pico_sd_info_t cached_info;
@@ -104,9 +108,264 @@ static void publish_info(const read_pico_sd_info_t* info) {
     portEXIT_CRITICAL(&state_lock);
 }
 
-static esp_err_t fill_space(read_pico_sd_info_t *info) {
+static esp_err_t fill_space(read_pico_sd_info_t *info, bool *aborted);
+
+#if defined(FS_FAT16) && defined(FS_FAT32)
+// 分片扫描期间检查卡是否仍处于当前挂载且未被取消，避免访问失效或已换卡句柄。
+// Verify the card remains on the same active mount and uncancelled during chunked FAT scanning.
+static bool space_scan_aborted(const sdmmc_card_t *expected_card) {
+    portENTER_CRITICAL(&state_lock);
+    bool aborted = suspended || media_invalidated || space_cancel ||
+        !cached_info.mounted || card != expected_card;
+    portEXIT_CRITICAL(&state_lock);
+    return aborted;
+}
+
+static inline uint16_t fat_sector_size(const FATFS *fs) {
+#if FF_MAX_SS != FF_MIN_SS
+    return fs->ssize;
+#else
+    (void)fs;
+    return FF_MIN_SS;
+#endif
+}
+
+static esp_err_t fat_get_volume(const sdmmc_card_t *expected_card, FATFS **out_fs) {
+    if (!expected_card || space_scan_aborted(expected_card)) return ESP_ERR_INVALID_STATE;
+    BYTE drive = ff_diskio_get_pdrv_card(expected_card);
+    if (drive == 0xff) return ESP_ERR_INVALID_STATE;
+    char path[12];
+    snprintf(path, sizeof(path), "%u:", (unsigned)drive);
+    FF_DIR root;
+    if (f_opendir(&root, path) != FR_OK) return ESP_ERR_INVALID_STATE;
+    FATFS *fs = root.obj.fs;
+    (void)f_closedir(&root);
+    if (!fs) return ESP_ERR_INVALID_STATE;
+    portENTER_CRITICAL(&state_lock);
+    if (card == expected_card && !media_invalidated) {
+        mounted_fs = fs;
+        mounted_fs_card = expected_card;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    *out_fs = fs;
+    return ESP_OK;
+}
+
+static uint8_t *alloc_fat_dma_buf(uint16_t ss, uint32_t *out_batch_sectors) {
+    // 优先分配 16 KiB 内部 DMA 缓冲做多块读取；内存紧张时按档位降级，不挤占外部面板缓冲。
+    // Prefer a 16 KiB internal DMA buffer for multi-block reads, stepping down under memory pressure.
+    const uint32_t targets[] = {16384u, 8192u, 4096u, ss};
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+        uint32_t bytes = targets[i] < ss ? ss : (targets[i] / ss) * ss;
+        uint8_t *buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        if (buf) {
+            *out_batch_sectors = bytes / ss;
+            return buf;
+        }
+    }
+    *out_batch_sectors = 0;
+    return NULL;
+}
+
+// 在锁外纯内存累计一块 FAT16/FAT32 缓冲中的空闲簇，跳过 FAT[0..1] 保留项。
+// Count free clusters across one FAT16/FAT32 read batch without holding the volume lock, skipping FAT[0..1].
+static void count_fat_buffer_free(const uint8_t *buf, uint32_t bytes, BYTE fs_type,
+                                  DWORD n_fatent, DWORD *clst, DWORD *nfree) {
+    const uint32_t entry_bytes = (fs_type == FS_FAT32) ? 4u : 2u;
+    const uint32_t entries = bytes / entry_bytes;
+    for (uint32_t i = 0; i < entries && *clst < n_fatent; ++i, ++(*clst)) {
+        if (*clst < 2u) continue;
+        const uint8_t *p = buf + (size_t)i * entry_bytes;
+        if (fs_type == FS_FAT32) {
+            uint32_t val = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+            if ((val & 0x0FFFFFFFu) == 0u) ++(*nfree);
+        } else {
+            uint16_t val = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+            if (val == 0u) ++(*nfree);
+        }
+    }
+}
+
+static bool fat_try_cached_space(const FATFS *fs, uint16_t ss, uint64_t *out_total, uint64_t *out_available) {
+    if (fs->free_clst > fs->n_fatent - 2) return false;
+    *out_total = (uint64_t)(fs->n_fatent - 2) * fs->csize * ss;
+    *out_available = (uint64_t)fs->free_clst * fs->csize * ss;
+    return true;
+}
+
+// 统一获取 FatFs 卷锁并校验挂载与卷身份是否变化；仅返回 ESP_OK 时由调用方持有卷锁。
+// Acquire the FatFs volume lock and validate mount/volume identity; caller holds the lock only when ESP_OK returns.
+static esp_err_t fat_lock_checked(FATFS *fs, const sdmmc_card_t *expected_card, bool match_meta,
+                                  WORD fs_id, DWORD n_fatent, LBA_t fatbase, uint16_t ss, bool *aborted) {
+#if FF_FS_REENTRANT
+    if (!ff_mutex_take((int)fs->ldrv)) return ESP_ERR_TIMEOUT;
+#endif
+    esp_err_t err = ESP_OK;
+    if (space_scan_aborted(expected_card)) {
+        *aborted = true;
+        err = ESP_ERR_NOT_FINISHED;
+    } else if (!fs->fs_type || fs->n_fatent < 2 || !fs->csize ||
+               (match_meta && (fs->id != fs_id || fs->n_fatent != n_fatent ||
+                               fs->fatbase != fatbase || fat_sector_size(fs) != ss))) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    if (err != ESP_OK) {
+#if FF_FS_REENTRANT
+        ff_mutex_give((int)fs->ldrv);
+#endif
+    }
+    return err;
+}
+
+static inline void fat_unlock(const FATFS *fs) {
+#if FF_FS_REENTRANT
+    ff_mutex_give((int)fs->ldrv);
+#else
+    (void)fs;
+#endif
+}
+
+// 快速内存路径：卷指针已缓存且 FatFs free_clst 有效时直接结算空间，免去空转后台任务创建。
+// Fast in-RAM path: when the cached volume pointer holds a valid free_clst, update space without spawning a task.
+static bool try_fast_cached_space(read_pico_sd_info_t *info) {
+    portENTER_CRITICAL(&state_lock);
+    FATFS *fs = mounted_fs;
+    const sdmmc_card_t *expected_card = mounted_fs_card;
+    bool valid = fs && expected_card && expected_card == card &&
+        cached_info.mounted && !suspended && !media_invalidated && !space_cancel;
+    portEXIT_CRITICAL(&state_lock);
+    if (!valid) return false;
+
+    bool aborted = false;
+    if (fat_lock_checked(fs, expected_card, false, 0, 0, 0, 0, &aborted) != ESP_OK) return false;
     uint64_t total = 0, available = 0;
+    bool ok = fat_try_cached_space(fs, fat_sector_size(fs), &total, &available);
+    fat_unlock(fs);
+    if (aborted || space_scan_aborted(expected_card)) return false;
+    if (!ok || !total || available > total || total > info->capacity_bytes) return false;
+
+    if (!info->space_valid || info->space_error != ESP_OK ||
+        info->filesystem_bytes != total || info->free_bytes != available) {
+        info->space_valid = true;
+        info->space_error = ESP_OK;
+        info->filesystem_bytes = total;
+        info->free_bytes = available;
+        publish_info(info);
+    }
+    return true;
+}
+
+// 分片只读扫描 FAT16/FAT32：每批仅短暂持锁读取数毫秒并立即放锁让路，避免主线程与切页卡死。
+// Chunked read-only FAT16/FAT32 scan: hold the volume lock only briefly per batch and yield so UI/page switches never stall.
+static esp_err_t scan_fat_space_chunked(uint64_t *out_total, uint64_t *out_available, bool *aborted) {
+    sdmmc_card_t *expected_card = card;
+    FATFS *fs = NULL;
+    esp_err_t err = fat_get_volume(expected_card, &fs);
+    if (err != ESP_OK) {
+        *aborted = space_scan_aborted(expected_card);
+        return err;
+    }
+
+    err = fat_lock_checked(fs, expected_card, false, 0, 0, 0, 0, aborted);
+    if (err != ESP_OK) return err;
+    const uint16_t ss = fat_sector_size(fs);
+    if (fat_try_cached_space(fs, ss, out_total, out_available)) {
+        fat_unlock(fs);
+        return ESP_OK;
+    }
+    const BYTE fs_type = fs->fs_type;
+    const WORD fs_id = fs->id;
+    const DWORD n_fatent = fs->n_fatent;
+    const WORD csize = fs->csize;
+    const LBA_t fatbase = fs->fatbase;
+    const DWORD fsize = fs->fsize;
+    fat_unlock(fs);
+
+    if ((fs_type != FS_FAT16 && fs_type != FS_FAT32) ||
+        ss < 512u || (ss & (ss - 1u)) != 0u || (ss % 4u) != 0u || !fsize) {
+        return esp_vfs_fat_info(SD_MOUNT_POINT, out_total, out_available);
+    }
+    const uint32_t entry_bytes = (fs_type == FS_FAT32) ? 4u : 2u;
+    const uint64_t need_sectors = ((uint64_t)n_fatent * entry_bytes + ss - 1u) / ss;
+    if (need_sectors > fsize) {
+        return esp_vfs_fat_info(SD_MOUNT_POINT, out_total, out_available);
+    }
+
+    uint32_t batch_sectors = 0;
+    uint8_t *buf = alloc_fat_dma_buf(ss, &batch_sectors);
+    if (!buf || !batch_sectors) {
+        heap_caps_free(buf);
+        return ESP_ERR_NO_MEM;
+    }
+
+    DWORD clst = 0, nfree = 0;
+    uint64_t done_sectors = 0;
+    while (done_sectors < need_sectors) {
+        if (space_scan_aborted(expected_card)) {
+            *aborted = true;
+            err = ESP_ERR_NOT_FINISHED;
+            break;
+        }
+        uint64_t rem = need_sectors - done_sectors;
+        uint32_t batch = (uint32_t)(rem < batch_sectors ? rem : batch_sectors);
+        const LBA_t sect = fatbase + (LBA_t)done_sectors;
+
+        err = fat_lock_checked(fs, expected_card, true, fs_id, n_fatent, fatbase, ss, aborted);
+        if (err != ESP_OK) break;
+        if (fat_try_cached_space(fs, ss, out_total, out_available)) {
+            fat_unlock(fs);
+            heap_caps_free(buf);
+            return ESP_OK;
+        }
+        esp_err_t read_err = sdmmc_read_sectors(expected_card, buf, (size_t)sect, (size_t)batch);
+        // 若并发写刚好修改了尚在 FatFs 脏窗口里的 FAT 扇区，用内存窗覆盖保持一致性。
+        // Overlay a dirty FatFs sector window if it overlaps this read span.
+        if (read_err == ESP_OK && fs->wflag && fs->win &&
+            fs->winsect >= sect && fs->winsect < sect + batch) {
+            memcpy(buf + (size_t)(fs->winsect - sect) * ss, fs->win, ss);
+        }
+        fat_unlock(fs);
+        if (read_err != ESP_OK) {
+            err = read_err;
+            break;
+        }
+
+        count_fat_buffer_free(buf, batch * ss, fs_type, n_fatent, &clst, &nfree);
+        done_sectors += batch;
+        // 每批主动让出调度权与总线，确保主线程触摸、切页与字体读取能在毫秒级获得卷锁。
+        // Yield after every batch so UI touches, page switches and font reads acquire the volume lock within milliseconds.
+        if (done_sectors < need_sectors) vTaskDelay(pdMS_TO_TICKS(2));
+    }
+
+    if (err == ESP_OK) {
+        err = fat_lock_checked(fs, expected_card, true, fs_id, n_fatent, fatbase, ss, aborted);
+        if (err == ESP_OK) {
+            if (!fat_try_cached_space(fs, ss, out_total, out_available)) {
+                if (nfree <= fs->n_fatent - 2) {
+                    fs->free_clst = nfree;
+                    fs->fsi_flag |= 1;
+                }
+                *out_total = (uint64_t)(fs->n_fatent - 2) * csize * ss;
+                *out_available = (uint64_t)nfree * csize * ss;
+            }
+            fat_unlock(fs);
+        }
+    }
+
+    heap_caps_free(buf);
+    return err;
+}
+#endif
+
+static esp_err_t fill_space(read_pico_sd_info_t *info, bool *aborted) {
+    uint64_t total = 0, available = 0;
+    *aborted = false;
+#if defined(FS_FAT16) && defined(FS_FAT32)
+    esp_err_t err = scan_fat_space_chunked(&total, &available, aborted);
+#else
     esp_err_t err = esp_vfs_fat_info(SD_MOUNT_POINT, &total, &available);
+#endif
     // 出错或损坏的计数不等于「卡已满」，也不能发生无符号减法下溢。
     // Failed/corrupt counters never mean a full card, and must not underflow subtraction.
     if (err == ESP_OK && (!total || available > total || total > info->capacity_bytes)) err = ESP_FAIL;
@@ -128,6 +387,14 @@ static void invalidate_mount_space(void) {
     FATFS *fs = root.obj.fs;
     (void)f_closedir(&root);
     if (!fs) return;
+#if defined(FS_FAT16) && defined(FS_FAT32)
+    portENTER_CRITICAL(&state_lock);
+    if (card && !media_invalidated) {
+        mounted_fs = fs;
+        mounted_fs_card = card;
+    }
+    portEXIT_CRITICAL(&state_lock);
+#endif
 #if FF_FS_REENTRANT
     if (!ff_mutex_take(fs->ldrv)) return;
 #endif
@@ -290,6 +557,12 @@ static esp_err_t mount_card(bool format_if_failed, bool io_first) {
 
 static esp_err_t close_card(void) {
     if (card != NULL) {
+#if defined(FS_FAT16) && defined(FS_FAT32)
+        portENTER_CRITICAL(&state_lock);
+        mounted_fs = NULL;
+        mounted_fs_card = NULL;
+        portEXIT_CRITICAL(&state_lock);
+#endif
         esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, card);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "unmount %s", esp_err_to_name(err));
@@ -389,15 +662,21 @@ static bool begin_operation(void) {
 static bool begin_space_refresh(void) {
     portENTER_CRITICAL(&state_lock);
     bool ready=probe_state!=1&&!space_busy&&!health_busy&&cached_info.mounted&&!media_invalidated;
-    if(ready)space_busy=true;
+    if(ready){space_busy=true;space_cancel=false;}
     portEXIT_CRITICAL(&state_lock);
     return ready;
 }
 static esp_err_t finish_space_refresh(void) {
     read_pico_sd_info_t info;
     esp_err_t err=read_pico_sd_get_info(&info);
-    if(err==ESP_OK&&info.mounted){err=fill_space(&info);publish_info(&info);}
-    portENTER_CRITICAL(&state_lock);space_busy=false;portEXIT_CRITICAL(&state_lock);
+    if(err==ESP_OK&&info.mounted){
+        bool aborted=false;
+        err=fill_space(&info,&aborted);
+        // 因拔卡或切 USB 中途取消时保留原快照，避免把取消误记成持久空间错误。
+        // Keep the existing snapshot when aborted by removal or USB handoff so cancellation never looks like a space error.
+        if(!aborted)publish_info(&info);
+    }
+    portENTER_CRITICAL(&state_lock);space_busy=false;space_cancel=false;portEXIT_CRITICAL(&state_lock);
     return err;
 }
 esp_err_t read_pico_sd_refresh_space(void) {
@@ -415,10 +694,16 @@ esp_err_t read_pico_sd_start_space_refresh(void) {
     esp_err_t err=read_pico_sd_get_info(&info);
     if(err!=ESP_OK||!info.mounted)return err!=ESP_OK?err:ESP_ERR_INVALID_STATE;
     if(!begin_space_refresh())return ESP_ERR_NOT_FINISHED;
-    // 与挂载忙状态分离，统计期间仍报告已挂载；重挂/USB交接须等统计释放卡。
-    // Accounting never masquerades as an unmounted card; remount/USB handoff wait for this owner.
-    if(xTaskCreate(space_task,"sd_space",4096,NULL,2,NULL)!=pdPASS){
-        portENTER_CRITICAL(&state_lock);space_busy=false;portEXIT_CRITICAL(&state_lock);
+#if defined(FS_FAT16) && defined(FS_FAT32)
+    if (try_fast_cached_space(&info)) {
+        portENTER_CRITICAL(&state_lock);space_busy=false;space_cancel=false;portEXIT_CRITICAL(&state_lock);
+        return ESP_OK;
+    }
+#endif
+    // 与挂载忙状态分离，统计期间仍报告已挂载；优先级保持与 UI 同级且分片让路。
+    // Accounting never masquerades as unmounted; keep UI-level priority and yield per chunk.
+    if(xTaskCreate(space_task,"sd_space",4096,NULL,1,NULL)!=pdPASS){
+        portENTER_CRITICAL(&state_lock);space_busy=false;space_cancel=false;portEXIT_CRITICAL(&state_lock);
         return ESP_ERR_NO_MEM;
     }
     return ESP_ERR_NOT_FINISHED;
@@ -521,6 +806,9 @@ esp_err_t read_pico_sd_start_recovery(void) {
 }
 
 esp_err_t read_pico_sd_sync(void) {
+    portENTER_CRITICAL(&state_lock);
+    if (space_busy) space_cancel = true;
+    portEXIT_CRITICAL(&state_lock);
     if (!begin_operation()) return ESP_ERR_NOT_FINISHED;
     esp_err_t err = close_card();
     if (err != ESP_OK) {
@@ -541,6 +829,7 @@ esp_err_t read_pico_sd_format(void) {
     portENTER_CRITICAL(&state_lock);
     bool invalid = media_invalidated;
     bool busy = probe_state == 1 || space_busy || health_busy;
+    if (space_busy) space_cancel = true;
     if (!invalid && !busy) probe_state = 1;
     portEXIT_CRITICAL(&state_lock);
     if (invalid) return current.present ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;

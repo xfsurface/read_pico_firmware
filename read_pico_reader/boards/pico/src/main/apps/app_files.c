@@ -1050,7 +1050,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (!s_scan_pending) {
         if (s_folder<0 && s_sd.mounted && !(ctx->touch && ctx->touch->touched) && ctx->now_ms-s_space_poll_ms>=
-            (s_sd.space_valid?15000:500)
+            (s_sd.space_valid || s_sd.space_error != ESP_ERR_NOT_FINISHED ? 15000 : 500)
             ) {
             s_space_poll_ms=ctx->now_ms;
             read_pico_sd_info_t previous=s_sd;

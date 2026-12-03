@@ -74,11 +74,14 @@ esp_err_t book_chapter_image_dimensions(size_t chapter, const char *src, unsigne
 esp_err_t book_suspend_io(void);
 bool book_io_pending(void);
 esp_err_t book_resume_io(void);
+#else
+#endif
 /// 空闲时有界准备下一章压缩数据，不加载字体或改变当前排版。
 /// Bounded idle preparation of the next compressed chapter, without loading faces/changing layout.
 int book_chapter_prefetch_step(size_t chapter);
-#else
-#endif
+/// 释放跨章预加载缓存，给大图解码或内存紧张让路。
+/// Release cross-chapter prefetch memory when large-image decoding needs headroom.
+void book_chapter_prefetch_clear(void);
 
 /// 优先读小型章节摘要，缺失时只校验已有索引并保存摘要；不解析书籍，未知返回0。
 /// Prefer tiny summaries; otherwise validate an existing index and save its count, without parsing a book; unknown returns zero.

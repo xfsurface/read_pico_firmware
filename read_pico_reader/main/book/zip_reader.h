@@ -50,11 +50,7 @@ typedef struct zip_stream zip_stream_t;
 esp_err_t zip_stream_open(zip_reader_t *reader, int index, zip_stream_t **out);
 esp_err_t zip_stream_read(zip_stream_t *stream, void *dst, size_t cap, size_t *received);
 void zip_stream_close(zip_stream_t *stream);
-#if KIIKO_BOARD_METALIO47
-
-/// 每次最多读 4KiB，预取至多 512KiB 的压缩章节；实际提取仍验证 CRC。
-/// Read at most 4 KiB per call, caching at most 512 KiB; extraction still verifies CRC.
+/// 每次最多读 4KiB，预取至多板级上限 KiB 的压缩章节；实际提取仍验证 CRC。
+/// Read at most 4 KiB per call, caching up to the board limit of a compressed chapter; extraction still verifies CRC.
 int zip_prefetch_step(zip_reader_t *reader,int index);
 void zip_prefetch_clear(zip_reader_t *reader);
-#else
-#endif

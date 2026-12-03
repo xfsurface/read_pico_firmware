@@ -120,6 +120,9 @@ struct book_epub {
     size_t face_count, face_capacity;
     bool fonts_scanned; ///< 已按文件名扫过包里的字体 / Font files already scanned by name
     bool fonts_enabled; ///< 用户开关，默认开 / User toggle, on by default
+    char *css_cache; ///< 最近公共样式表缓存 / Cached common stylesheet
+    size_t css_cache_len;
+    size_t css_cache_slot; ///< entry index + 1（0 表示未缓存）/ entry index + 1 (0 = empty)
     text_block_t* text_blocks; ///< 标题与锚点池 / Pool for titles and anchors
     text_block_t* text_last; ///< 池的尾块 / Tail block of the pool
 };
@@ -1075,6 +1078,7 @@ void book_epub_close(book_epub_t *book) {
     if (book->face_count) ttf_font_close_embedded();
     text_pool_free(book);
     zip_close(book->zip); free(book->visible_index); free(book->navigation); free(book->volume_starts);
+    free(book->css_cache);
     free(book->chapters); free(book->faces); free(book);
 }
 // 书内字体装在全局字体槽里，换书由阅读页自己收尾；缺省的 close 也还回去。
@@ -1902,8 +1906,11 @@ static void css_add_faces(book_epub_t* book, const char* css_path, const char* c
     const char* end = css + len;
     for (const char* at = css; at + 10 <= end;) {
         const char* face = NULL;
-        for (const char* p = at; p + 10 <= end; ++p) {
+        for (const char* p = at; p + 10 <= end;) {
+            p = memchr(p, '@', (size_t)(end - p));
+            if (p == NULL || p + 10 > end) break;
             if (!strncasecmp(p, "@font-face", 10)) { face = p; break; }
+            ++p;
         }
         if (face == NULL) break;
         const char* open = memchr(face + 10, '{', (size_t)(end - face - 10));
@@ -2040,6 +2047,7 @@ typedef struct {
 // Load bounded in-book stylesheets; oversized CSS never blocks chapter text. The same pass
 // records @font-face entries: the stylesheet is already in hand, so reading it twice would
 // be waste.
+#define EPUB_CSS_CACHE_MAX (64u * 1024u)
 static char *chapter_css(book_epub_t *book, const char *chapter_path,
                          const char *html, size_t len, size_t *css_len) {
     char *css = NULL; *css_len = 0;
@@ -2049,7 +2057,12 @@ static char *chapter_css(book_epub_t *book, const char *chapter_path,
     const char *at = html, *end = html + len;
     while (at < end) {
         const char *tag = at;
-        while (tag + 5 <= end && strncasecmp(tag, "<link", 5)) ++tag;
+        while (tag + 5 <= end) {
+            tag = memchr(tag, '<', (size_t)(end - tag));
+            if (!tag || tag + 5 > end) { tag = end; break; }
+            if (!strncasecmp(tag, "<link", 5)) break;
+            ++tag;
+        }
         if (tag + 5 > end) break;
         const char *close = memchr(tag + 5, '>', (size_t)(end - tag - 5));
         if (!close) break;
@@ -2066,12 +2079,31 @@ static char *chapter_css(book_epub_t *book, const char *chapter_path,
                 size_t n = index >= 0 ? zip_entry_size(book->zip, index) : 0;
                 if (n && n <= EPUB_CSS_FILE_MAX && *css_len < EPUB_CSS_MAX &&
                     n < EPUB_CSS_MAX - *css_len) {
-                    char *next = heap_caps_realloc(css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                    if (next) {
-                        css = next;
-                        if (zip_extract(book->zip, index, css + *css_len, n) == ESP_OK) {
-                            css_add_faces(book, sc->path, css + *css_len, n);
+                    const size_t slot = (size_t)index + 1u;
+                    if (book->css_cache && book->css_cache_slot == slot && book->css_cache_len == n) {
+                        char *next = heap_caps_realloc(css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                        if (next) {
+                            css = next;
+                            memcpy(css + *css_len, book->css_cache, n);
                             *css_len += n; css[(*css_len)++] = '\n';
+                        }
+                    } else {
+                        char *next = heap_caps_realloc(css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                        if (next) {
+                            css = next;
+                            if (zip_extract(book->zip, index, css + *css_len, n) == ESP_OK) {
+                                css_add_faces(book, sc->path, css + *css_len, n);
+                                if (n <= EPUB_CSS_CACHE_MAX) {
+                                    char *copy = heap_caps_realloc(book->css_cache, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                    if (copy) {
+                                        book->css_cache = copy;
+                                        memcpy(book->css_cache, css + *css_len, n);
+                                        book->css_cache_len = n;
+                                        book->css_cache_slot = slot;
+                                    }
+                                }
+                                *css_len += n; css[(*css_len)++] = '\n';
+                            }
                         }
                     }
                 }
@@ -2219,13 +2251,13 @@ esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,
 esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
     return book_epub_load_anchor(book, i, NULL, NULL, out);
 }
-#if KIIKO_BOARD_METALIO47
 int book_epub_prefetch_step(book_epub_t *book,size_t chapter) {
     if(!book||chapter>=book->count)return -1;
     return zip_prefetch_step(book->zip,book->chapters[chapter].zip_index);
 }
-#else
-#endif
+void book_epub_prefetch_clear(book_epub_t *book) {
+    if (book && book->zip) zip_prefetch_clear(book->zip);
+}
 static int svg_image_entry(book_epub_t *book, const char *path, const uint8_t *image, size_t n) {
     char nested[EPUB_PATH_CAP] = {0};
     for (size_t i = 0; i + 4 < n && !nested[0]; ++i) {
